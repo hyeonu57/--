@@ -50,6 +50,19 @@ interface DaySessionItem {
   status?: AttendanceStatus;
 }
 
+interface PendingMakeupEntry {
+  id: string;
+  source: "manual" | "makeupRecord";
+  baseDate: string;
+  sessionDateLabel: string;
+  teacherId: string;
+  categoryId: string;
+  detailTitle: string;
+  recordKey?: string;
+  manualItem?: ManualMakeupItem;
+  slotForModal: TimetableSlot;
+}
+
 const WEEKDAY_HEADERS = ["일", "월", "화", "수", "목", "금", "토"];
 const DAY_INDEX_TO_KOREAN: Record<number, DayOfWeek> = {
   1: "월",
@@ -111,8 +124,10 @@ export default function AttendanceBookView({
   const [viewYear, setViewYear] = useState<number>(2026);
   const [viewMonth, setViewMonth] = useState<number>(11);
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [onlyPendingFilter, setOnlyPendingFilter] = useState<boolean>(false);
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const [showAllStudentsSummary, setShowAllStudentsSummary] = useState<boolean>(false);
+  const [showPendingManager, setShowPendingManager] = useState<boolean>(true);
 
   const [showAddMakeupForm, setShowAddMakeupForm] = useState<boolean>(false);
   const [newMakeupTeacherId, setNewMakeupTeacherId] = useState<string>("");
@@ -157,24 +172,170 @@ export default function AttendanceBookView({
     newMakeupCategoryId,
   ]);
 
-  const filteredStudents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return accessibleStudents;
-    return accessibleStudents.filter(
-      (st) =>
-        st.name.toLowerCase().includes(q) ||
-        (st.schoolGradeClass || "").toLowerCase().includes(q)
-    );
-  }, [accessibleStudents, searchQuery]);
-
-  const selectedStudent =
-    accessibleStudents.find((st) => st.id === selectedStudentId) || accessibleStudents[0];
-
   const getCategoryName = (catId: string) =>
     categories.find((c) => c.id === catId)?.name || "미지정";
 
   const getTeacherName = (teacherId: string) =>
     users.find((u) => u.id === teacherId)?.name || "담당 교사";
+
+  const buildStudentPendingEntries = (student: Student): PendingMakeupEntry[] => {
+    const getExactSessionDate = (
+      weekKey: string,
+      slotDay: DayOfWeek,
+      fallbackDate: string
+    ) => {
+      const parsedWeek = parseDateStringToLocal(weekKey);
+      if (!parsedWeek) return fallbackDate;
+      const dayIdx = DAYS.indexOf(slotDay);
+      if (dayIdx < 0) return fallbackDate;
+      const exact = new Date(parsedWeek);
+      exact.setDate(parsedWeek.getDate() + dayIdx);
+      return formatDateKey(exact);
+    };
+
+    const list: PendingMakeupEntry[] = [];
+
+    // 1) 수동 등록 / 이월된 미보강 항목 (아직 시간표 슬롯 미배치 건)
+    manualMakeupItems
+      .filter((m) => m.studentId === student.id && !m.scheduledSlotId)
+      .forEach((m) => {
+        const originParts = m.originRecordKey ? m.originRecordKey.split("_") : [];
+        const originWeekKey = originParts[0];
+        const originSlotId = originParts[1];
+        const matchedSlot =
+          (originSlotId ? timetable.find((s) => s.id === originSlotId) : undefined) ||
+          timetable.find(
+            (s) => s.teacherId === m.teacherId && s.studentIds.includes(student.id)
+          );
+
+        const baseSlot: TimetableSlot = matchedSlot || {
+          id: `manual-slot-${m.id}`,
+          teacherId: m.teacherId,
+          day: "월",
+          period: 1,
+          categoryId: m.categoryId,
+          detailTitle: m.memo || "잔여 보강 수업",
+          studentIds: [student.id],
+        };
+
+        const exactDate = originWeekKey
+          ? getExactSessionDate(originWeekKey, baseSlot.day, m.baseDate)
+          : m.baseDate;
+
+        const sessionDateLabel = matchedSlot
+          ? `${exactDate} (${matchedSlot.day}요일 ${matchedSlot.period}교시)`
+          : `${m.baseDate} 기준`;
+
+        list.push({
+          id: m.id,
+          source: "manual",
+          baseDate: exactDate,
+          sessionDateLabel,
+          teacherId: m.teacherId,
+          categoryId: m.categoryId || baseSlot.categoryId,
+          detailTitle: m.memo || baseSlot.detailTitle || "",
+          manualItem: m,
+          slotForModal: {
+            ...baseSlot,
+            categoryId: m.categoryId || baseSlot.categoryId,
+            detailTitle: m.memo || baseSlot.detailTitle,
+          },
+        });
+      });
+
+    // 2) 출결 기록에서 '보강'으로 체크되었으나 아직 보강 슬롯이나 수동 이월이 연결되지 않은 건
+    Object.entries(attendanceRecords).forEach(([key, status]) => {
+      if (status !== "보강" || !key.endsWith(`_${student.id}`)) return;
+      const hasLinkedMakeup = timetable.some(
+        (s) => s.isMakeupSlot && s.makeupOriginRecordKey === key
+      );
+      const hasManualDefer = manualMakeupItems.some((m) => m.originRecordKey === key);
+      if (hasLinkedMakeup || hasManualDefer) return;
+
+      const withoutStudentSuffix = key.slice(0, -(student.id.length + 1));
+      const firstUnderscoreIdx = withoutStudentSuffix.indexOf("_");
+      const weekKey =
+        firstUnderscoreIdx >= 0
+          ? withoutStudentSuffix.slice(0, firstUnderscoreIdx)
+          : withoutStudentSuffix;
+      const slotId =
+        firstUnderscoreIdx >= 0 ? withoutStudentSuffix.slice(firstUnderscoreIdx + 1) : "";
+
+      const slot = timetable.find((s) => s.id === slotId);
+      const fallbackTeacherId =
+        slot?.teacherId ||
+        timetable.find((s) => s.studentIds.includes(student.id))?.teacherId ||
+        teachersOnly[0]?.id ||
+        "t-1";
+      const fallbackCategoryId = slot?.categoryId || categories[0]?.id || "cat-1";
+      const fallbackDay: DayOfWeek = slot?.day || "월";
+      const fallbackPeriod = slot?.period || 1;
+
+      const modalSlot: TimetableSlot = slot || {
+        id: slotId || `recovered-slot-${key}`,
+        teacherId: fallbackTeacherId,
+        day: fallbackDay,
+        period: fallbackPeriod,
+        categoryId: fallbackCategoryId,
+        detailTitle: "출결 보강 미배정 건",
+        studentIds: [student.id],
+      };
+
+      const exactDate = getExactSessionDate(weekKey, fallbackDay, weekKey);
+      const sessionDateLabel = slot
+        ? `${exactDate} (${slot.day}요일 ${slot.period}교시)`
+        : `${exactDate} (원본 슬롯 확인 필요)`;
+
+      list.push({
+        id: key,
+        source: "makeupRecord",
+        baseDate: exactDate,
+        sessionDateLabel,
+        teacherId: fallbackTeacherId,
+        categoryId: fallbackCategoryId,
+        detailTitle: slot?.detailTitle || "",
+        recordKey: key,
+        slotForModal: modalSlot,
+      });
+    });
+
+    return list;
+  };
+
+  const filteredStudents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return accessibleStudents.filter((st) => {
+      const matchesQuery =
+        !q ||
+        st.name.toLowerCase().includes(q) ||
+        (st.schoolGradeClass || "").toLowerCase().includes(q);
+      if (!matchesQuery) return false;
+
+      if (onlyPendingFilter) {
+        const stats = computeStudentAttendanceStats(
+          st.id,
+          attendanceRecords,
+          timetable,
+          manualMakeupItems
+        );
+        const entries = buildStudentPendingEntries(st);
+        return Math.max(stats.pendingMakeup, entries.length) > 0;
+      }
+      return true;
+    });
+  }, [
+    accessibleStudents,
+    searchQuery,
+    onlyPendingFilter,
+    attendanceRecords,
+    timetable,
+    manualMakeupItems,
+    teachersOnly,
+    categories,
+  ]);
+
+  const selectedStudent =
+    accessibleStudents.find((st) => st.id === selectedStudentId) || accessibleStudents[0];
 
   const getOtherTeacherClasses = (studentId: string) => {
     const baseTeacherId =
@@ -291,13 +452,53 @@ export default function AttendanceBookView({
         timetable,
         manualMakeupItems
       );
+      const entries = buildStudentPendingEntries(st);
       return {
         student: st,
         ...mStats,
-        pendingMakeup: totalStats.pendingMakeup,
+        pendingMakeup: Math.max(totalStats.pendingMakeup, entries.length),
       };
     });
-  }, [accessibleStudents, viewYear, viewMonth, timetable, attendanceRecords, manualMakeupItems]);
+  }, [
+    accessibleStudents,
+    viewYear,
+    viewMonth,
+    timetable,
+    attendanceRecords,
+    manualMakeupItems,
+    teachersOnly,
+    categories,
+  ]);
+
+  // 현재 화면 대상(관리자 전체/선생님 선택 또는 교사 본인)의 전체 잔여 미보강 목록
+  const allScopedPendingItems = useMemo(() => {
+    const rows: Array<{
+      student: Student;
+      entry: PendingMakeupEntry;
+      elapsedDays: number;
+    }> = [];
+
+    const todayMidnight = new Date();
+    todayMidnight.setHours(0, 0, 0, 0);
+
+    accessibleStudents.forEach((st) => {
+      const entries = buildStudentPendingEntries(st);
+      entries.forEach((entry) => {
+        const parsed = parseDateStringToLocal(entry.baseDate);
+        let elapsedDays = 0;
+        if (parsed) {
+          parsed.setHours(0, 0, 0, 0);
+          elapsedDays = Math.max(
+            0,
+            Math.floor((todayMidnight.getTime() - parsed.getTime()) / (1000 * 60 * 60 * 24))
+          );
+        }
+        rows.push({ student: st, entry, elapsedDays });
+      });
+    });
+
+    return rows.sort((a, b) => b.elapsedDays - a.elapsedDays);
+  }, [accessibleStudents, manualMakeupItems, attendanceRecords, timetable, teachersOnly, categories]);
 
   const { calendarCells, monthSummary } = useMemo(() => {
     const firstDayOfMonth = new Date(viewYear, viewMonth - 1, 1);
@@ -378,111 +579,16 @@ export default function AttendanceBookView({
 
   const pendingMakeupEntries = useMemo(() => {
     if (!selectedStudent) return [];
+    return buildStudentPendingEntries(selectedStudent);
+  }, [selectedStudent, manualMakeupItems, attendanceRecords, timetable, teachersOnly, categories]);
 
-    const getExactSessionDate = (
-      weekKey: string,
-      slotDay: DayOfWeek,
-      fallbackDate: string
-    ) => {
-      const parsedWeek = parseDateStringToLocal(weekKey);
-      if (!parsedWeek) return fallbackDate;
-      const dayIdx = DAYS.indexOf(slotDay);
-      if (dayIdx < 0) return fallbackDate;
-      const exact = new Date(parsedWeek);
-      exact.setDate(parsedWeek.getDate() + dayIdx);
-      return formatDateKey(exact);
-    };
-
-    const list: Array<{
-      id: string;
-      source: "manual" | "makeupRecord";
-      baseDate: string;
-      sessionDateLabel: string;
-      teacherId: string;
-      categoryId: string;
-      detailTitle: string;
-      recordKey?: string;
-      manualItem?: ManualMakeupItem;
-      slotForModal: TimetableSlot;
-    }> = [];
-
-    manualMakeupItems
-      .filter((m) => m.studentId === selectedStudent.id && !m.scheduledSlotId)
-      .forEach((m) => {
-        const originParts = m.originRecordKey ? m.originRecordKey.split("_") : [];
-        const originWeekKey = originParts[0];
-        const originSlotId = originParts[1];
-        const matchedSlot =
-          (originSlotId ? timetable.find((s) => s.id === originSlotId) : undefined) ||
-          timetable.find(
-            (s) => s.teacherId === m.teacherId && s.studentIds.includes(selectedStudent.id)
-          );
-
-        const baseSlot: TimetableSlot = matchedSlot || {
-          id: `manual-slot-${m.id}`,
-          teacherId: m.teacherId,
-          day: "월",
-          period: 1,
-          categoryId: m.categoryId,
-          detailTitle: m.memo || "잔여 보강 수업",
-          studentIds: [selectedStudent.id],
-        };
-
-        const exactDate = originWeekKey
-          ? getExactSessionDate(originWeekKey, baseSlot.day, m.baseDate)
-          : m.baseDate;
-
-        const sessionDateLabel = matchedSlot
-          ? `${exactDate} (${matchedSlot.day}요일 ${matchedSlot.period}교시)`
-          : `${m.baseDate} 기준`;
-
-        list.push({
-          id: m.id,
-          source: "manual",
-          baseDate: exactDate,
-          sessionDateLabel,
-          teacherId: m.teacherId,
-          categoryId: m.categoryId || baseSlot.categoryId,
-          detailTitle: m.memo || baseSlot.detailTitle || "",
-          manualItem: m,
-          slotForModal: {
-            ...baseSlot,
-            categoryId: m.categoryId || baseSlot.categoryId,
-            detailTitle: m.memo || baseSlot.detailTitle,
-          },
-        });
-      });
-
-    Object.entries(attendanceRecords).forEach(([key, status]) => {
-      if (status !== "보강" || !key.endsWith(`_${selectedStudent.id}`)) return;
-      const hasLinkedMakeup = timetable.some(
-        (s) => s.isMakeupSlot && s.makeupOriginRecordKey === key
-      );
-      const hasManualDefer = manualMakeupItems.some((m) => m.originRecordKey === key);
-      if (hasLinkedMakeup || hasManualDefer) return;
-
-      const [weekKey, slotId] = key.split("_");
-      const slot = timetable.find((s) => s.id === slotId);
-      if (!slot || slot.isMakeupSlot) return;
-
-      const exactDate = getExactSessionDate(weekKey, slot.day, weekKey);
-      const sessionDateLabel = `${exactDate} (${slot.day}요일 ${slot.period}교시)`;
-
-      list.push({
-        id: key,
-        source: "makeupRecord",
-        baseDate: exactDate,
-        sessionDateLabel,
-        teacherId: slot.teacherId,
-        categoryId: slot.categoryId,
-        detailTitle: slot.detailTitle || "",
-        recordKey: key,
-        slotForModal: slot,
-      });
-    });
-
-    return list;
-  }, [selectedStudent, manualMakeupItems, attendanceRecords, timetable]);
+  const handleJumpToDate = (dateStr: string) => {
+    const parsed = parseDateStringToLocal(dateStr);
+    if (!parsed) return;
+    setViewYear(parsed.getFullYear());
+    setViewMonth(parsed.getMonth() + 1);
+    setSelectedDateKey(formatDateKey(parsed));
+  };
 
   const handleCreateManualMakeupSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -546,6 +652,10 @@ export default function AttendanceBookView({
       )
     : null;
 
+  const displayPendingCount = overallStats
+    ? Math.max(overallStats.pendingMakeup, pendingMakeupEntries.length)
+    : pendingMakeupEntries.length;
+
   const selectedStudentOtherTeachers = selectedStudent
     ? getOtherTeacherClasses(selectedStudent.id)
     : [];
@@ -587,6 +697,18 @@ export default function AttendanceBookView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPendingManager((prev) => !prev)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition ${
+              showPendingManager
+                ? "bg-rose-600 text-white border-rose-600"
+                : "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100"
+            }`}
+          >
+            ⚠️ 잔여 미보강 관리 ({allScopedPendingItems.length}건)
+          </button>
+
           <button
             type="button"
             onClick={() => setShowAllStudentsSummary((prev) => !prev)}
@@ -677,6 +799,126 @@ export default function AttendanceBookView({
             </button>
           </div>
         </div>
+      )}
+
+      {showPendingManager && (
+        <section className="bg-white rounded-2xl border border-rose-200 p-4 sm:p-5 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-rose-800">
+                ⚠️ {activeTeacherName} 잔여 미보강 통합 관리 ({allScopedPendingItems.length}건)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                미보강이 남은 건을 한곳에서 모아 보강 배치, 발생일 달력 확인, 또는 미보강 삭제를
+                바로 처리할 수 있습니다.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowPendingManager(false)}
+              className="text-xs font-bold text-slate-400 hover:text-slate-700"
+            >
+              접기 ✕
+            </button>
+          </div>
+
+          {allScopedPendingItems.length === 0 ? (
+            <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs font-bold text-emerald-800">
+              ✅ 현재 {activeTeacherName} 기준 처리 대기 중인 잔여 미보강이 없습니다.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
+              {allScopedPendingItems.map(({ student, entry, elapsedDays }) => {
+                const isStudentSelected = selectedStudent?.id === student.id;
+                return (
+                  <div
+                    key={`${student.id}-${entry.id}`}
+                    className={`flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl border text-xs transition ${
+                      isStudentSelected
+                        ? "bg-rose-50/80 border-rose-300"
+                        : "bg-slate-50/80 border-slate-200 hover:bg-slate-100/70"
+                    }`}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedStudentId(student.id);
+                            handleJumpToDate(entry.baseDate);
+                          }}
+                          className="font-extrabold text-slate-900 underline decoration-slate-300 hover:text-blue-600"
+                        >
+                          {student.name}
+                        </button>
+                        <span className="text-[11px] text-slate-500">
+                          ({student.schoolGradeClass || `만 ${calculateAge(student.birthDate)}세`})
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-extrabold text-[11px]">
+                          {entry.sessionDateLabel}
+                        </span>
+                        {elapsedDays > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
+                            +{elapsedDays}일 경과
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        수업: <span className="font-bold">{getCategoryName(entry.categoryId)}</span>{" "}
+                        · 담당: {getTeacherName(entry.teacherId)}
+                        {entry.detailTitle ? ` · ${entry.detailTitle}` : ""}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedStudentId(student.id);
+                          handleJumpToDate(entry.baseDate);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-bold transition"
+                      >
+                        발생일 보기
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedStudentId(student.id);
+                          onOpenCreateMakeup(
+                            student,
+                            entry.slotForModal,
+                            entry.baseDate,
+                            entry.source === "manual" ? entry.id : undefined,
+                            entry.recordKey
+                          );
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold transition"
+                      >
+                        + 시간표 배치
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (entry.source === "manual") {
+                            onDeleteManualMakeup(entry.id);
+                          } else if (entry.recordKey) {
+                            onDismissAbsentMakeup(entry.recordKey, student.name);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold transition"
+                      >
+                        미보강 삭제
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
 
       {showAllStudentsSummary && (
@@ -827,11 +1069,38 @@ export default function AttendanceBookView({
             )}
           </div>
 
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setOnlyPendingFilter(false)}
+              className={`flex-1 py-1.5 rounded-lg text-[11px] font-extrabold border transition ${
+                !onlyPendingFilter
+                  ? "bg-slate-800 text-white border-slate-800"
+                  : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+              }`}
+            >
+              전체
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnlyPendingFilter(true)}
+              className={`flex-1 py-1.5 rounded-lg text-[11px] font-extrabold border transition ${
+                onlyPendingFilter
+                  ? "bg-rose-600 text-white border-rose-600"
+                  : "bg-rose-50/70 text-rose-700 border-rose-200 hover:bg-rose-100"
+              }`}
+            >
+              미보강 있음만
+            </button>
+          </div>
+
           <div className="space-y-1.5 max-h-[540px] overflow-y-auto pr-1">
             {filteredStudents.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
                 {searchQuery
                   ? `'${searchQuery}' 검색 결과가 없습니다.`
+                  : onlyPendingFilter
+                  ? "잔여 미보강이 있는 학생이 없습니다."
                   : "배정된 학생이 없습니다."}
               </div>
             ) : (
@@ -842,6 +1111,10 @@ export default function AttendanceBookView({
                   attendanceRecords,
                   timetable,
                   manualMakeupItems
+                );
+                const stPendingCount = Math.max(
+                  stats.pendingMakeup,
+                  buildStudentPendingEntries(st).length
                 );
                 const coTeachers =
                   selectedTeacherId !== "ALL" ? getOtherTeacherClasses(st.id) : [];
@@ -862,7 +1135,7 @@ export default function AttendanceBookView({
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-sm font-bold">{st.name}</span>
-                      {stats.pendingMakeup > 0 && (
+                      {stPendingCount > 0 && (
                         <span
                           className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded shrink-0 ${
                             isSelected
@@ -870,7 +1143,7 @@ export default function AttendanceBookView({
                               : "bg-rose-100 text-rose-700"
                           }`}
                         >
-                          미보강 {stats.pendingMakeup}
+                          미보강 {stPendingCount}
                         </span>
                       )}
                     </div>
@@ -928,7 +1201,7 @@ export default function AttendanceBookView({
                         누적 전체: 출석 {overallStats.present}회 · 결석 {overallStats.absent}회 ·
                         보강 {overallStats.makeup}회 ·{" "}
                         <span className="font-extrabold text-rose-600">
-                          미보강 잔여 {overallStats.pendingMakeup}회
+                          미보강 잔여 {displayPendingCount}회
                         </span>
                       </p>
                     )}
@@ -1042,8 +1315,8 @@ export default function AttendanceBookView({
                 {pendingMakeupEntries.length > 0 && (
                   <div className="pt-2 border-t border-slate-100 space-y-2">
                     <div className="text-xs font-extrabold text-rose-700">
-                      ⚠️ 잔여 미보강 목록 ({pendingMakeupEntries.length}건) — 발생 일정을 확인하고
-                      시간표에 배치하거나 삭제할 수 있습니다.
+                      ⚠️ {selectedStudent.name} 학생 잔여 미보강 목록 ({pendingMakeupEntries.length}건)
+                      — 발생 일정을 확인하고 시간표에 배치하거나 삭제할 수 있습니다.
                     </div>
                     <div className="space-y-1.5">
                       {pendingMakeupEntries.map((item) => (
@@ -1052,14 +1325,18 @@ export default function AttendanceBookView({
                           className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-rose-50/50 border border-rose-200 text-xs"
                         >
                           <div className="space-y-0.5">
-                            <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-extrabold text-slate-800">
                                 [{item.source === "manual" ? "보강대기" : "보강미배정"}]{" "}
                                 {getCategoryName(item.categoryId)}
                               </span>
-                              <span className="ml-2 px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-extrabold text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => handleJumpToDate(item.baseDate)}
+                                className="px-2 py-0.5 rounded bg-rose-100 hover:bg-rose-200 text-rose-800 font-extrabold text-[11px] transition"
+                              >
                                 발생: {item.sessionDateLabel}
-                              </span>
+                              </button>
                             </div>
                             <div className="text-slate-600 text-[11px]">
                               담당: {getTeacherName(item.teacherId)}
