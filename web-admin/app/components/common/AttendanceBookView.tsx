@@ -540,66 +540,6 @@ export default function AttendanceBookView({
     return list;
   }, [selectedStudent, manualMakeupItems, attendanceRecords, timetable]);
 
-    manualMakeupItems
-      .filter((m) => m.studentId === selectedStudent.id && !m.scheduledSlotId)
-      .forEach((m) => {
-        const baseSlot =
-          timetable.find(
-            (s) => s.teacherId === m.teacherId && s.studentIds.includes(selectedStudent.id)
-          ) ||
-          ({
-            id: `manual-slot-${m.id}`,
-            teacherId: m.teacherId,
-            day: "월",
-            period: 1,
-            categoryId: m.categoryId,
-            detailTitle: m.memo || "잔여 보강 수업",
-            studentIds: [selectedStudent.id],
-          } as TimetableSlot);
-
-        list.push({
-          id: m.id,
-          source: "manual",
-          baseDate: m.baseDate,
-          teacherId: m.teacherId,
-          categoryId: m.categoryId,
-          detailTitle: m.memo || "보강 대기 항목",
-          manualItem: m,
-          slotForModal: {
-            ...baseSlot,
-            categoryId: m.categoryId || baseSlot.categoryId,
-            detailTitle: m.memo || baseSlot.detailTitle,
-          },
-        });
-      });
-
-    Object.entries(attendanceRecords).forEach(([key, status]) => {
-      if (status !== "보강" || !key.endsWith(`_${selectedStudent.id}`)) return;
-      const hasLinkedMakeup = timetable.some(
-        (s) => s.isMakeupSlot && s.makeupOriginRecordKey === key
-      );
-      const hasManualDefer = manualMakeupItems.some((m) => m.originRecordKey === key);
-      if (hasLinkedMakeup || hasManualDefer) return;
-
-      const [weekKey, slotId] = key.split("_");
-      const slot = timetable.find((s) => s.id === slotId);
-      if (!slot || slot.isMakeupSlot) return;
-
-      list.push({
-        id: key,
-        source: "makeupRecord",
-        baseDate: weekKey,
-        teacherId: slot.teacherId,
-        categoryId: slot.categoryId,
-        detailTitle: slot.detailTitle || `${slot.day}요일 ${slot.period}교시 보강 미배정`,
-        recordKey: key,
-        slotForModal: slot,
-      });
-    });
-
-    return list;
-  }, [selectedStudent, manualMakeupItems, attendanceRecords, timetable]);
-
   const handleCreateManualMakeupSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudent) return;
