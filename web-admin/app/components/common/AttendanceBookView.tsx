@@ -35,7 +35,8 @@ interface AttendanceBookViewProps {
     student: Student,
     slot: TimetableSlot,
     originalDate: string,
-    manualMakeupId?: string
+    manualMakeupId?: string,
+    originRecordKey?: string
   ) => void;
   onOpenEditMakeup: (makeupSlot: TimetableSlot) => void;
 }
@@ -75,14 +76,35 @@ export default function AttendanceBookView({
 }: AttendanceBookViewProps) {
   const teachersOnly = useMemo(() => users.filter((u) => u.role === "teacher"), [users]);
 
+  const [selectedTeacherId, setSelectedTeacherId] = useState<string>(() => {
+    if (currentUser.role === "teacher") return currentUser.id;
+    return teachersOnly[0]?.id || "ALL";
+  });
+
+  useEffect(() => {
+    if (currentUser.role === "teacher") {
+      setSelectedTeacherId(currentUser.id);
+    } else if (
+      selectedTeacherId !== "ALL" &&
+      teachersOnly.length > 0 &&
+      !teachersOnly.some((t) => t.id === selectedTeacherId)
+    ) {
+      setSelectedTeacherId(teachersOnly[0].id);
+    }
+  }, [currentUser, teachersOnly, selectedTeacherId]);
+
   const accessibleStudents = useMemo(() => {
-    if (currentUser.role === "admin") return students;
+    if (currentUser.role === "admin" && selectedTeacherId === "ALL") {
+      return students;
+    }
+    const targetTeacherId =
+      currentUser.role === "teacher" ? currentUser.id : selectedTeacherId;
     const assignedIds = new Set<string>();
     timetable
-      .filter((s) => s.teacherId === currentUser.id)
+      .filter((s) => s.teacherId === targetTeacherId)
       .forEach((s) => s.studentIds.forEach((id) => assignedIds.add(id)));
     return students.filter((st) => assignedIds.has(st.id));
-  }, [currentUser, students, timetable]);
+  }, [currentUser, students, timetable, selectedTeacherId]);
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>("");
   const [viewYear, setViewYear] = useState<number>(2026);
@@ -91,7 +113,6 @@ export default function AttendanceBookView({
   const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const [showAllStudentsSummary, setShowAllStudentsSummary] = useState<boolean>(false);
 
-  // 잔여 미보강 수동 추가 폼 상태
   const [showAddMakeupForm, setShowAddMakeupForm] = useState<boolean>(false);
   const [newMakeupTeacherId, setNewMakeupTeacherId] = useState<string>("");
   const [newMakeupCategoryId, setNewMakeupCategoryId] = useState<string>("");
@@ -106,10 +127,11 @@ export default function AttendanceBookView({
   }, []);
 
   useEffect(() => {
-    if (
-      accessibleStudents.length > 0 &&
-      (!selectedStudentId || !accessibleStudents.some((s) => s.id === selectedStudentId))
-    ) {
+    if (accessibleStudents.length === 0) {
+      setSelectedStudentId("");
+      return;
+    }
+    if (!selectedStudentId || !accessibleStudents.some((s) => s.id === selectedStudentId)) {
       setSelectedStudentId(accessibleStudents[0].id);
     }
   }, [accessibleStudents, selectedStudentId]);
@@ -117,13 +139,22 @@ export default function AttendanceBookView({
   useEffect(() => {
     if (currentUser.role === "teacher") {
       setNewMakeupTeacherId(currentUser.id);
+    } else if (selectedTeacherId !== "ALL") {
+      setNewMakeupTeacherId(selectedTeacherId);
     } else if (!newMakeupTeacherId && teachersOnly[0]) {
       setNewMakeupTeacherId(teachersOnly[0].id);
     }
     if (!newMakeupCategoryId && categories[0]) {
       setNewMakeupCategoryId(categories[0].id);
     }
-  }, [currentUser, teachersOnly, categories, newMakeupTeacherId, newMakeupCategoryId]);
+  }, [
+    currentUser,
+    selectedTeacherId,
+    teachersOnly,
+    categories,
+    newMakeupTeacherId,
+    newMakeupCategoryId,
+  ]);
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -131,7 +162,8 @@ export default function AttendanceBookView({
     return accessibleStudents.filter(
       (st) =>
         st.name.toLowerCase().includes(q) ||
-        (st.schoolGradeClass || "").toLowerCase().includes(q)
+        (st.schoolGradeClass || "").toLowerCase().includes(q) ||
+        (st.guardianContact || "").toLowerCase().includes(q)
     );
   }, [accessibleStudents, searchQuery]);
 
@@ -143,6 +175,65 @@ export default function AttendanceBookView({
 
   const getTeacherName = (teacherId: string) =>
     users.find((u) => u.id === teacherId)?.name || "담당 교사";
+
+  const getOtherTeacherClasses = (studentId: string) => {
+    const baseTeacherId =
+      currentUser.role === "teacher"
+        ? currentUser.id
+        : selectedTeacherId === "ALL"
+        ? null
+        : selectedTeacherId;
+
+    const otherSlots = timetable.filter(
+      (slot) =>
+        !slot.isMakeupSlot &&
+        slot.studentIds.includes(studentId) &&
+        (baseTeacherId ? slot.teacherId !== baseTeacherId : true)
+    );
+
+    const byTeacher = new Map<
+      string,
+      { teacherId: string; teacherName: string; items: string[] }
+    >();
+
+    otherSlots.forEach((slot) => {
+      const tName = getTeacherName(slot.teacherId);
+      const label = `${getCategoryName(slot.categoryId)}(${slot.day} ${slot.period}교시)`;
+      if (!byTeacher.has(slot.teacherId)) {
+        byTeacher.set(slot.teacherId, {
+          teacherId: slot.teacherId,
+          teacherName: tName,
+          items: [label],
+        });
+      } else {
+        const entry = byTeacher.get(slot.teacherId)!;
+        if (!entry.items.includes(label)) {
+          entry.items.push(label);
+        }
+      }
+    });
+
+    return Array.from(byTeacher.values());
+  };
+
+  const getCurrentTeacherClasses = (studentId: string) => {
+    const baseTeacherId =
+      currentUser.role === "teacher"
+        ? currentUser.id
+        : selectedTeacherId === "ALL"
+        ? null
+        : selectedTeacherId;
+    if (!baseTeacherId) return [];
+
+    return timetable
+      .filter(
+        (slot) =>
+          !slot.isMakeupSlot &&
+          slot.teacherId === baseTeacherId &&
+          slot.studentIds.includes(studentId)
+      )
+      .map((slot) => `${getCategoryName(slot.categoryId)}(${slot.day} ${slot.period}교시)`);
+  };
 
   const calcStudentMonthStats = (studentId: string, year: number, month: number) => {
     const lastDay = new Date(year, month, 0).getDate();
@@ -285,12 +376,11 @@ export default function AttendanceBookView({
     return { calendarCells: cells, monthSummary: summary };
   }, [viewYear, viewMonth, selectedStudent, timetable, attendanceRecords, categories, users]);
 
-  // 선택 학생의 미배정 잔여 미보강 목록(수동 추가 + 결석 기록)
   const pendingMakeupEntries = useMemo(() => {
     if (!selectedStudent) return [];
     const list: Array<{
       id: string;
-      source: "manual" | "absent";
+      source: "manual" | "makeupRecord";
       baseDate: string;
       teacherId: string;
       categoryId: string;
@@ -300,7 +390,6 @@ export default function AttendanceBookView({
       slotForModal: TimetableSlot;
     }> = [];
 
-    // 1) 수동 추가된 미배정 잔여 미보강
     manualMakeupItems
       .filter((m) => m.studentId === selectedStudent.id && !m.scheduledSlotId)
       .forEach((m) => {
@@ -324,7 +413,7 @@ export default function AttendanceBookView({
           baseDate: m.baseDate,
           teacherId: m.teacherId,
           categoryId: m.categoryId,
-          detailTitle: m.memo || "수동 추가 잔여 보강",
+          detailTitle: m.memo || "보강 대기 항목",
           manualItem: m,
           slotForModal: {
             ...baseSlot,
@@ -334,25 +423,25 @@ export default function AttendanceBookView({
         });
       });
 
-    // 2) 결석 상태인데 아직 보강 슬롯이 연결되지 않은 기록
     Object.entries(attendanceRecords).forEach(([key, status]) => {
-      if (status !== "결석" || !key.endsWith(`_${selectedStudent.id}`)) return;
+      if (status !== "보강" || !key.endsWith(`_${selectedStudent.id}`)) return;
       const hasLinkedMakeup = timetable.some(
         (s) => s.isMakeupSlot && s.makeupOriginRecordKey === key
       );
-      if (hasLinkedMakeup) return;
+      const hasManualDefer = manualMakeupItems.some((m) => m.originRecordKey === key);
+      if (hasLinkedMakeup || hasManualDefer) return;
 
       const [weekKey, slotId] = key.split("_");
       const slot = timetable.find((s) => s.id === slotId);
-      if (!slot) return;
+      if (!slot || slot.isMakeupSlot) return;
 
       list.push({
         id: key,
-        source: "absent",
+        source: "makeupRecord",
         baseDate: weekKey,
         teacherId: slot.teacherId,
         categoryId: slot.categoryId,
-        detailTitle: slot.detailTitle || `${slot.day}요일 ${slot.period}교시 결석 보강`,
+        detailTitle: slot.detailTitle || `${slot.day}요일 ${slot.period}교시 보강 미배정`,
         recordKey: key,
         slotForModal: slot,
       });
@@ -367,7 +456,9 @@ export default function AttendanceBookView({
     const teacherId =
       currentUser.role === "teacher"
         ? currentUser.id
-        : newMakeupTeacherId || teachersOnly[0]?.id || "t-1";
+        : newMakeupTeacherId ||
+          (selectedTeacherId !== "ALL" ? selectedTeacherId : teachersOnly[0]?.id) ||
+          "t-1";
     const categoryId = newMakeupCategoryId || categories[0]?.id || "cat-1";
 
     onAddManualMakeup({
@@ -421,6 +512,13 @@ export default function AttendanceBookView({
       )
     : null;
 
+  const selectedStudentOtherTeachers = selectedStudent
+    ? getOtherTeacherClasses(selectedStudent.id)
+    : [];
+  const selectedStudentCurrentTeacherClasses = selectedStudent
+    ? getCurrentTeacherClasses(selectedStudent.id)
+    : [];
+
   const findLinkedMakeupSlot = (recordKey: string) =>
     timetable.find((s) => s.isMakeupSlot && s.makeupOriginRecordKey === recordKey);
 
@@ -437,16 +535,20 @@ export default function AttendanceBookView({
     return "bg-slate-100 text-slate-500 border-slate-200";
   };
 
+  const activeTeacherName =
+    selectedTeacherId === "ALL" ? "전체 선생님" : getTeacherName(selectedTeacherId);
+
   return (
     <main className="flex-1 max-w-6xl w-full mx-auto p-6 space-y-5">
-      {/* 상단 공통 월 선택 & 전체 학생 월간 요약표 토글 바 */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-extrabold text-slate-800">
             📅 학생별 월간 출석부
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            월간 출결 달력 · 전체 요약 비교 · 잔여 미보강 추가/배치/삭제
+            {currentUser.role === "admin"
+              ? `선생님별 담당 학생 출결 조회 (${activeTeacherName} · ${accessibleStudents.length}명)`
+              : "월간 출결 달력 · 전체 요약 비교 · 잔여 미보강 추가/배치/삭제"}
           </p>
         </div>
 
@@ -461,8 +563,8 @@ export default function AttendanceBookView({
             }`}
           >
             {showAllStudentsSummary
-              ? "📊 전체 학생 월간 요약표 닫기"
-              : "📊 전체 학생 월간 요약표 보기"}
+              ? "📊 담당 학생 월간 요약표 닫기"
+              : "📊 담당 학생 월간 요약표 보기"}
           </button>
 
           <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
@@ -494,13 +596,61 @@ export default function AttendanceBookView({
         </div>
       </div>
 
-      {/* 전체 학생 월간 출결 요약표 */}
+      {currentUser.role === "admin" && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-extrabold text-slate-700 mr-1">
+              👩‍🏫 담당 선생님 선택:
+            </span>
+            {teachersOnly.map((teacher) => {
+              const isSelected = selectedTeacherId === teacher.id;
+              const count = students.filter((st) =>
+                timetable.some(
+                  (slot) => slot.teacherId === teacher.id && slot.studentIds.includes(st.id)
+                )
+              ).length;
+              return (
+                <button
+                  key={teacher.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedTeacherId(teacher.id);
+                    setSelectedDateKey(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition ${
+                    isSelected
+                      ? "bg-slate-900 text-white border-slate-900 shadow-xs"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  {teacher.name} ({count}명)
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedTeacherId("ALL");
+                setSelectedDateKey(null);
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition ${
+                selectedTeacherId === "ALL"
+                  ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                  : "bg-blue-50/70 text-blue-700 border-blue-200 hover:bg-blue-100"
+              }`}
+            >
+              전체 보기 ({students.length}명)
+            </button>
+          </div>
+        </div>
+      )}
+
       {showAllStudentsSummary && (
         <section className="bg-white rounded-2xl border border-indigo-200 p-5 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-extrabold text-slate-800">
-                📊 {viewYear}년 {viewMonth}월 전체 학생 출결 요약표
+                📊 {viewYear}년 {viewMonth}월 {activeTeacherName} 담당 학생 출결 요약표
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 행을 클릭하면 해당 학생의 월간 달력으로 바로 이동합니다.
@@ -512,14 +662,14 @@ export default function AttendanceBookView({
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs min-w-[680px]">
+            <table className="w-full border-collapse text-xs min-w-[740px]">
               <thead>
                 <tr className="bg-slate-100 text-slate-700">
                   <th className="p-2.5 border border-slate-200 text-left font-extrabold">
                     학생명
                   </th>
                   <th className="p-2.5 border border-slate-200 text-left font-extrabold">
-                    학교·반 / 나이
+                    학교·반 / 공동 담당 수업
                   </th>
                   <th className="p-2.5 border border-slate-200 text-center font-extrabold">
                     이달 수업
@@ -547,6 +697,7 @@ export default function AttendanceBookView({
               <tbody>
                 {allStudentsMonthRows.map((row) => {
                   const isCurrent = selectedStudent?.id === row.student.id;
+                  const coTeachers = getOtherTeacherClasses(row.student.id);
                   return (
                     <tr
                       key={row.student.id}
@@ -563,8 +714,18 @@ export default function AttendanceBookView({
                         {row.student.name}
                       </td>
                       <td className="p-2.5 border border-slate-200 text-slate-600">
-                        {row.student.schoolGradeClass ||
-                          `만 ${calculateAge(row.student.birthDate)}세`}
+                        <div>
+                          {row.student.schoolGradeClass ||
+                            `만 ${calculateAge(row.student.birthDate)}세`}
+                        </div>
+                        {selectedTeacherId !== "ALL" && coTeachers.length > 0 && (
+                          <div className="text-[10px] font-bold text-indigo-700 mt-0.5">
+                            함께 담당:{" "}
+                            {coTeachers
+                              .map((ct) => `${ct.teacherName} (${ct.items.join(", ")})`)
+                              .join(" / ")}
+                          </div>
+                        )}
                       </td>
                       <td className="p-2.5 border border-slate-200 text-center font-bold">
                         {row.totalSessions}회
@@ -604,18 +765,40 @@ export default function AttendanceBookView({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <aside className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col gap-3 h-fit">
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="학생 이름 · 학교 검색..."
-            className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold text-slate-700">
+              {activeTeacherName} 담당 학생
+            </span>
+            <span className="text-[11px] font-bold text-slate-400">
+              {filteredStudents.length} / {accessibleStudents.length}명
+            </span>
+          </div>
 
-          <div className="space-y-1.5 max-h-[520px] overflow-y-auto pr-1">
+          <div className="relative">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="학생 이름 · 학교 검색..."
+              className="w-full px-3 py-2 pr-7 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 text-xs font-bold"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-1.5 max-h-[540px] overflow-y-auto pr-1">
             {filteredStudents.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
-                표시할 학생이 없습니다.
+                {searchQuery
+                  ? `'${searchQuery}' 검색 결과가 없습니다.`
+                  : "배정된 학생이 없습니다."}
               </div>
             ) : (
               filteredStudents.map((st) => {
@@ -626,6 +809,9 @@ export default function AttendanceBookView({
                   timetable,
                   manualMakeupItems
                 );
+                const coTeachers =
+                  selectedTeacherId !== "ALL" ? getOtherTeacherClasses(st.id) : [];
+
                 return (
                   <button
                     key={st.id}
@@ -640,11 +826,11 @@ export default function AttendanceBookView({
                         : "bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100"
                     }`}
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-1">
                       <span className="text-sm font-bold">{st.name}</span>
                       {stats.pendingMakeup > 0 && (
                         <span
-                          className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded ${
+                          className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded shrink-0 ${
                             isSelected
                               ? "bg-white/20 text-white"
                               : "bg-rose-100 text-rose-700"
@@ -661,6 +847,21 @@ export default function AttendanceBookView({
                     >
                       {st.schoolGradeClass || `만 ${calculateAge(st.birthDate)}세`}
                     </div>
+
+                    {coTeachers.length > 0 && (
+                      <div
+                        className={`mt-1.5 pt-1.5 border-t text-[10px] font-bold leading-snug ${
+                          isSelected
+                            ? "border-blue-500/60 text-blue-100"
+                            : "border-slate-200 text-indigo-700"
+                        }`}
+                      >
+                        🤝{" "}
+                        {coTeachers
+                          .map((ct) => `${ct.teacherName}: ${ct.items.join(", ")}`)
+                          .join(" · ")}
+                      </div>
+                    )}
                   </button>
                 );
               })
@@ -675,11 +876,10 @@ export default function AttendanceBookView({
             </div>
           ) : (
             <>
-              {/* 선택 학생 정보 + 잔여 미보강 추가 버튼 */}
               <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h3 className="text-lg font-extrabold text-slate-800">
                         {selectedStudent.name}
                       </h3>
@@ -688,8 +888,9 @@ export default function AttendanceBookView({
                           `만 ${calculateAge(selectedStudent.birthDate)}세`}
                       </span>
                     </div>
+
                     {overallStats && (
-                      <p className="text-xs text-slate-500 mt-1">
+                      <p className="text-xs text-slate-500">
                         누적 전체: 출석 {overallStats.present}회 · 결석 {overallStats.absent}회 ·
                         보강 {overallStats.makeup}회 ·{" "}
                         <span className="font-extrabold text-rose-600">
@@ -697,18 +898,37 @@ export default function AttendanceBookView({
                         </span>
                       </p>
                     )}
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {selectedTeacherId !== "ALL" &&
+                        selectedStudentCurrentTeacherClasses.length > 0 && (
+                          <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-bold">
+                            📌 {activeTeacherName} 담당:{" "}
+                            {selectedStudentCurrentTeacherClasses.join(", ")}
+                          </span>
+                        )}
+
+                      {selectedTeacherId !== "ALL" &&
+                        selectedStudentOtherTeachers.map((ct) => (
+                          <span
+                            key={ct.teacherId}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-extrabold"
+                          >
+                            🤝 공동 담당 · {ct.teacherName}: {ct.items.join(", ")}
+                          </span>
+                        ))}
+                    </div>
                   </div>
 
                   <button
                     type="button"
                     onClick={() => setShowAddMakeupForm((prev) => !prev)}
-                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-amber-600 hover:bg-amber-700 text-white transition"
+                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-amber-600 hover:bg-amber-700 text-white transition shrink-0"
                   >
                     {showAddMakeupForm ? "닫기 ✕" : "+ 잔여 미보강 추가"}
                   </button>
                 </div>
 
-                {/* 잔여 미보강 수동 추가 폼 */}
                 {showAddMakeupForm && (
                   <form
                     onSubmit={handleCreateManualMakeupSubmit}
@@ -785,7 +1005,6 @@ export default function AttendanceBookView({
                   </form>
                 )}
 
-                {/* 잔여 미보강 목록: 주간 시간표에 바로 추가 & 관리자 삭제 */}
                 {pendingMakeupEntries.length > 0 && (
                   <div className="pt-2 border-t border-slate-100 space-y-2">
                     <div className="text-xs font-extrabold text-rose-700">
@@ -800,7 +1019,7 @@ export default function AttendanceBookView({
                         >
                           <div>
                             <span className="font-extrabold text-slate-800">
-                              [{item.source === "manual" ? "직접추가" : "결석연계"}]{" "}
+                              [{item.source === "manual" ? "보강대기" : "보강미배정"}]{" "}
                               {getCategoryName(item.categoryId)}
                             </span>
                             <span className="text-slate-600 ml-1.5">
@@ -817,7 +1036,8 @@ export default function AttendanceBookView({
                                   selectedStudent,
                                   item.slotForModal,
                                   item.baseDate,
-                                  item.source === "manual" ? item.id : undefined
+                                  item.source === "manual" ? item.id : undefined,
+                                  item.recordKey
                                 )
                               }
                               className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold transition"
@@ -851,7 +1071,6 @@ export default function AttendanceBookView({
                 )}
               </div>
 
-              {/* 해당 월 요약 카드 5개 */}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
                   <div className="text-[11px] font-bold text-slate-400">이달 총 수업</div>
@@ -885,7 +1104,6 @@ export default function AttendanceBookView({
                 </div>
               </div>
 
-              {/* 월간 달력 */}
               <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
                 <div className="grid grid-cols-7 border-t border-l border-slate-200 rounded-xl overflow-hidden">
                   {WEEKDAY_HEADERS.map((w, idx) => (
@@ -958,7 +1176,9 @@ export default function AttendanceBookView({
                               )}`}
                             >
                               {item.slot.isMakeupSlot ? "보강·" : ""}
-                              {item.slot.period}교시 · {item.status || "미체크"}
+                              {item.slot.period}교시(
+                              {item.teacherName.replace(/\s*선생님$/, "")}) ·{" "}
+                              {item.status || "미체크"}
                             </div>
                           ))}
                         </div>
@@ -968,7 +1188,6 @@ export default function AttendanceBookView({
                 </div>
               </div>
 
-              {/* 선택 날짜 상세 패널 */}
               {selectedDayCell && (
                 <div className="bg-white rounded-2xl border border-blue-200 p-4 shadow-sm space-y-3">
                   <div className="flex items-center justify-between">
@@ -1033,7 +1252,22 @@ export default function AttendanceBookView({
                                   <button
                                     key={st}
                                     type="button"
-                                    onClick={() => onSetAttendance(item.recordKey, st)}
+                                    onClick={() => {
+                                      onSetAttendance(item.recordKey, st);
+                                      if (
+                                        st === "보강" &&
+                                        !item.slot.isMakeupSlot &&
+                                        !linkedMakeup
+                                      ) {
+                                        onOpenCreateMakeup(
+                                          selectedStudent,
+                                          item.slot,
+                                          selectedDayCell.dateKey,
+                                          undefined,
+                                          item.recordKey
+                                        );
+                                      }
+                                    }}
                                     className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition ${
                                       active
                                         ? st === "출석"
@@ -1065,21 +1299,7 @@ export default function AttendanceBookView({
                                 >
                                   🔗 보강 일정 관리
                                 </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onOpenCreateMakeup(
-                                      selectedStudent,
-                                      item.slot,
-                                      selectedDayCell.dateKey
-                                    )
-                                  }
-                                  className="px-3 py-1.5 rounded-lg text-xs font-extrabold bg-slate-800 text-white hover:bg-slate-700 transition"
-                                >
-                                  + 보강 일정 잡기
-                                </button>
-                              )}
+                              ) : null}
                             </div>
                           </div>
                         );
