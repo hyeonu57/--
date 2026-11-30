@@ -377,32 +377,35 @@ export default function AttendanceBookView({
   }, [viewYear, viewMonth, selectedStudent, timetable, attendanceRecords, categories, users]);
 
      const pendingMakeupEntries = useMemo(() => {
-       if (!selectedStudent) return [];
+    if (!selectedStudent) return [];
 
-       const getExactSessionDate = (weekKey: string, slotDay: DayOfWeek, fallbackDate: string) => {
-         const parsedWeek = parseDateStringToLocal(weekKey);
-         if (!parsedWeek) return fallbackDate;
-         const dayIdx = DAYS.indexOf(slotDay);
-         if (dayIdx < 0) return fallbackDate;
-         const exact = new Date(parsedWeek);
-         exact.setDate(parsedWeek.getDate() + dayIdx);
-         return formatDateKey(exact);
-       };
+    const getExactSessionDate = (
+      weekKey: string,
+      slotDay: DayOfWeek,
+      fallbackDate: string
+    ) => {
+      const parsedWeek = parseDateStringToLocal(weekKey);
+      if (!parsedWeek) return fallbackDate;
+      const dayIdx = DAYS.indexOf(slotDay);
+      if (dayIdx < 0) return fallbackDate;
+      const exact = new Date(parsedWeek);
+      exact.setDate(parsedWeek.getDate() + dayIdx);
+      return formatDateKey(exact);
+    };
 
-       const list: Array<{
-         id: string;
-         source: "manual" | "makeupRecord";
-         baseDate: string;
-         sessionDateLabel: string;
-         teacherId: string;
-         categoryId: string;
-         detailTitle: string;
-         recordKey?: string;
-         manualItem?: ManualMakeupItem;
-         slotForModal: TimetableSlot;
-       }> = [];
+    const list: Array<{
+      id: string;
+      source: "manual" | "makeupRecord";
+      baseDate: string;
+      sessionDateLabel: string;
+      teacherId: string;
+      categoryId: string;
+      detailTitle: string;
+      recordKey?: string;
+      manualItem?: ManualMakeupItem;
+      slotForModal: TimetableSlot;
+    }> = [];
 
-    // 1) 수동 추가 / '나중에 추가'로 보관된 미배정 잔여 미보강
     manualMakeupItems
       .filter((m) => m.studentId === selectedStudent.id && !m.scheduledSlotId)
       .forEach((m) => {
@@ -424,6 +427,62 @@ export default function AttendanceBookView({
           detailTitle: m.memo || "잔여 보강 수업",
           studentIds: [selectedStudent.id],
         };
+
+        const exactDate = originWeekKey
+          ? getExactSessionDate(originWeekKey, baseSlot.day, m.baseDate)
+          : m.baseDate;
+
+        const sessionDateLabel = matchedSlot
+          ? `${exactDate} (${matchedSlot.day}요일 ${matchedSlot.period}교시)`
+          : `${m.baseDate} 기준`;
+
+        list.push({
+          id: m.id,
+          source: "manual",
+          baseDate: exactDate,
+          sessionDateLabel,
+          teacherId: m.teacherId,
+          categoryId: m.categoryId || baseSlot.categoryId,
+          detailTitle: m.memo || baseSlot.detailTitle || "",
+          manualItem: m,
+          slotForModal: {
+            ...baseSlot,
+            categoryId: m.categoryId || baseSlot.categoryId,
+            detailTitle: m.memo || baseSlot.detailTitle,
+          },
+        });
+      });
+
+    Object.entries(attendanceRecords).forEach(([key, status]) => {
+      if (status !== "보강" || !key.endsWith(`_${selectedStudent.id}`)) return;
+      const hasLinkedMakeup = timetable.some(
+        (s) => s.isMakeupSlot && s.makeupOriginRecordKey === key
+      );
+      const hasManualDefer = manualMakeupItems.some((m) => m.originRecordKey === key);
+      if (hasLinkedMakeup || hasManualDefer) return;
+
+      const [weekKey, slotId] = key.split("_");
+      const slot = timetable.find((s) => s.id === slotId);
+      if (!slot || slot.isMakeupSlot) return;
+
+      const exactDate = getExactSessionDate(weekKey, slot.day, weekKey);
+      const sessionDateLabel = `${exactDate} (${slot.day}요일 ${slot.period}교시)`;
+
+      list.push({
+        id: key,
+        source: "makeupRecord",
+        baseDate: exactDate,
+        sessionDateLabel,
+        teacherId: slot.teacherId,
+        categoryId: slot.categoryId,
+        detailTitle: slot.detailTitle || "",
+        recordKey: key,
+        slotForModal: slot,
+      });
+    });
+
+    return list;
+  }, [selectedStudent, manualMakeupItems, attendanceRecords, timetable]);
 
         const exactDate = originWeekKey
           ? getExactSessionDate(originWeekKey, baseSlot.day, m.baseDate)
