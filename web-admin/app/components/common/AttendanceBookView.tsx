@@ -164,7 +164,6 @@ export default function AttendanceBookView({
       (st) =>
         st.name.toLowerCase().includes(q) ||
         (st.schoolGradeClass || "").toLowerCase().includes(q) ||
-        (st.guardianContact || "").toLowerCase().includes(q)
     );
   }, [accessibleStudents, searchQuery]);
 
