@@ -376,19 +376,111 @@ export default function AttendanceBookView({
     return { calendarCells: cells, monthSummary: summary };
   }, [viewYear, viewMonth, selectedStudent, timetable, attendanceRecords, categories, users]);
 
-  const pendingMakeupEntries = useMemo(() => {
-    if (!selectedStudent) return [];
-    const list: Array<{
-      id: string;
-      source: "manual" | "makeupRecord";
-      baseDate: string;
-      teacherId: string;
-      categoryId: string;
-      detailTitle: string;
-      recordKey?: string;
-      manualItem?: ManualMakeupItem;
-      slotForModal: TimetableSlot;
-    }> = [];
+     const pendingMakeupEntries = useMemo(() => {
+       if (!selectedStudent) return [];
+
+       const getExactSessionDate = (weekKey: string, slotDay: DayOfWeek, fallbackDate: string) => {
+         const parsedWeek = parseDateStringToLocal(weekKey);
+         if (!parsedWeek) return fallbackDate;
+         const dayIdx = DAYS.indexOf(slotDay);
+         if (dayIdx < 0) return fallbackDate;
+         const exact = new Date(parsedWeek);
+         exact.setDate(parsedWeek.getDate() + dayIdx);
+         return formatDateKey(exact);
+       };
+
+       const list: Array<{
+         id: string;
+         source: "manual" | "makeupRecord";
+         baseDate: string;
+         sessionDateLabel: string;
+         teacherId: string;
+         categoryId: string;
+         detailTitle: string;
+         recordKey?: string;
+         manualItem?: ManualMakeupItem;
+         slotForModal: TimetableSlot;
+       }> = [];
+
+    // 1) 수동 추가 / '나중에 추가'로 보관된 미배정 잔여 미보강
+    manualMakeupItems
+      .filter((m) => m.studentId === selectedStudent.id && !m.scheduledSlotId)
+      .forEach((m) => {
+        const originParts = m.originRecordKey ? m.originRecordKey.split("_") : [];
+        const originWeekKey = originParts[0];
+        const originSlotId = originParts[1];
+        const matchedSlot =
+          (originSlotId ? timetable.find((s) => s.id === originSlotId) : undefined) ||
+          timetable.find(
+            (s) => s.teacherId === m.teacherId && s.studentIds.includes(selectedStudent.id)
+          );
+
+        const baseSlot: TimetableSlot = matchedSlot || {
+          id: `manual-slot-${m.id}`,
+          teacherId: m.teacherId,
+          day: "월",
+          period: 1,
+          categoryId: m.categoryId,
+          detailTitle: m.memo || "잔여 보강 수업",
+          studentIds: [selectedStudent.id],
+        };
+
+        const exactDate = originWeekKey
+          ? getExactSessionDate(originWeekKey, baseSlot.day, m.baseDate)
+          : m.baseDate;
+
+        const sessionDateLabel = matchedSlot
+          ? `${exactDate} (${matchedSlot.day}요일 ${matchedSlot.period}교시)`
+          : `${m.baseDate} 기준`;
+
+        list.push({
+          id: m.id,
+          source: "manual",
+          baseDate: exactDate,
+          sessionDateLabel,
+          teacherId: m.teacherId,
+          categoryId: m.categoryId || baseSlot.categoryId,
+          detailTitle: m.memo || baseSlot.detailTitle || "",
+          manualItem: m,
+          slotForModal: {
+            ...baseSlot,
+            categoryId: m.categoryId || baseSlot.categoryId,
+            detailTitle: m.memo || baseSlot.detailTitle,
+          },
+        });
+      });
+
+    // 2) 출결에서 '보강'으로 체크되었지만 아직 시간표 슬롯이 연결되지 않은 건
+    Object.entries(attendanceRecords).forEach(([key, status]) => {
+      if (status !== "보강" || !key.endsWith(`_${selectedStudent.id}`)) return;
+      const hasLinkedMakeup = timetable.some(
+        (s) => s.isMakeupSlot && s.makeupOriginRecordKey === key
+      );
+      const hasManualDefer = manualMakeupItems.some((m) => m.originRecordKey === key);
+      if (hasLinkedMakeup || hasManualDefer) return;
+
+      const [weekKey, slotId] = key.split("_");
+      const slot = timetable.find((s) => s.id === slotId);
+      if (!slot || slot.isMakeupSlot) return;
+
+      const exactDate = getExactSessionDate(weekKey, slot.day, weekKey);
+      const sessionDateLabel = `${exactDate} (${slot.day}요일 ${slot.period}교시)`;
+
+      list.push({
+        id: key,
+        source: "makeupRecord",
+        baseDate: exactDate,
+        sessionDateLabel,
+        teacherId: slot.teacherId,
+        categoryId: slot.categoryId,
+        detailTitle: slot.detailTitle || "",
+        recordKey: key,
+        slotForModal: slot,
+      });
+    });
+
+    return list;
+  }, [selectedStudent, manualMakeupItems, attendanceRecords, timetable]);
 
     manualMakeupItems
       .filter((m) => m.studentId === selectedStudent.id && !m.scheduledSlotId)
@@ -1008,8 +1100,8 @@ export default function AttendanceBookView({
                 {pendingMakeupEntries.length > 0 && (
                   <div className="pt-2 border-t border-slate-100 space-y-2">
                     <div className="text-xs font-extrabold text-rose-700">
-                      ⚠️ 잔여 미보강 목록 ({pendingMakeupEntries.length}건) — 주간 시간표에
-                      배치하거나 관리할 수 있습니다.
+                      ⚠️ 잔여 미보강 목록 ({pendingMakeupEntries.length}건) — 발생 일정을 확인하고
+                      시간표에 배치하거나 삭제할 수 있습니다.
                     </div>
                     <div className="space-y-1.5">
                       {pendingMakeupEntries.map((item) => (
@@ -1017,15 +1109,20 @@ export default function AttendanceBookView({
                           key={item.id}
                           className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-rose-50/50 border border-rose-200 text-xs"
                         >
-                          <div>
-                            <span className="font-extrabold text-slate-800">
-                              [{item.source === "manual" ? "보강대기" : "보강미배정"}]{" "}
-                              {getCategoryName(item.categoryId)}
-                            </span>
-                            <span className="text-slate-600 ml-1.5">
-                              · 기준: {item.baseDate} · 담당: {getTeacherName(item.teacherId)}
+                          <div className="space-y-0.5">
+                            <div>
+                              <span className="font-extrabold text-slate-800">
+                                [{item.source === "manual" ? "보강대기" : "보강미배정"}]{" "}
+                                {getCategoryName(item.categoryId)}
+                              </span>
+                              <span className="ml-2 px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-extrabold text-[11px]">
+                                발생: {item.sessionDateLabel}
+                              </span>
+                            </div>
+                            <div className="text-slate-600 text-[11px]">
+                              담당: {getTeacherName(item.teacherId)}
                               {item.detailTitle ? ` · ${item.detailTitle}` : ""}
-                            </span>
+                            </div>
                           </div>
 
                           <div className="flex items-center gap-1.5">
@@ -1045,24 +1142,22 @@ export default function AttendanceBookView({
                               + 주간 시간표에 추가
                             </button>
 
-                            {currentUser.role === "admin" && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (item.source === "manual") {
-                                    onDeleteManualMakeup(item.id);
-                                  } else if (item.recordKey) {
-                                    onDismissAbsentMakeup(
-                                      item.recordKey,
-                                      selectedStudent.name
-                                    );
-                                  }
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold transition"
-                              >
-                                삭제
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (item.source === "manual") {
+                                  onDeleteManualMakeup(item.id);
+                                } else if (item.recordKey) {
+                                  onDismissAbsentMakeup(
+                                    item.recordKey,
+                                    selectedStudent.name
+                                  );
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold transition"
+                            >
+                              미보강 삭제
+                            </button>
                           </div>
                         </div>
                       ))}

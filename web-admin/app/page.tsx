@@ -321,13 +321,19 @@ export default function Home() {
 
   const handleDismissAbsentMakeup = (recordKey: string, studentName: string) => {
     setConfirmDialog({
-      title: "결석 기반 미보강 삭제(면제)",
-      message: `${studentName} 학생의 해당 결석 건에 대한 잔여 미보강을 삭제 처리하시겠습니까?\n(출결 기록은 '출석'으로 면제 처리됩니다.)`,
+      title: "잔여 미보강 삭제",
+      message: `${studentName} 학생의 해당 수업 잔여 미보강을 삭제하시겠습니까?`,
       confirmLabel: "미보강 삭제",
       danger: true,
       onConfirm: () => {
-        setAttendanceRecords((prev) => ({ ...prev, [recordKey]: "출석" }));
-        showToast(`🗑️ ${studentName} 학생의 잔여 미보강 건이 삭제 처리되었습니다.`);
+        setAttendanceRecords((prev) => {
+          const next = { ...prev };
+          if (next[recordKey] === "보강") {
+            next[recordKey] = "결석";
+          }
+          return next;
+        });
+        showToast(`🗑️ ${studentName} 학생의 잔여 미보강이 삭제되었습니다.`);
       },
     });
   };
