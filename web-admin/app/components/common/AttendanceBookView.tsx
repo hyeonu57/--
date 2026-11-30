@@ -507,7 +507,6 @@ export default function AttendanceBookView({
             detailTitle: m.memo || baseSlot.detailTitle,
           },
         });
-      });
 
     // 2) 출결에서 '보강'으로 체크되었지만 아직 시간표 슬롯이 연결되지 않은 건
     Object.entries(attendanceRecords).forEach(([key, status]) => {
