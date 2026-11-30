@@ -17,6 +17,7 @@ import {
   formatDateKey,
   getMonday,
   isSlotActiveInWeek,
+  parseDateStringToLocal,
 } from "../../utils/iepHelpers";
 
 interface AttendanceBookViewProps {
@@ -376,7 +377,7 @@ export default function AttendanceBookView({
     return { calendarCells: cells, monthSummary: summary };
   }, [viewYear, viewMonth, selectedStudent, timetable, attendanceRecords, categories, users]);
 
-     const pendingMakeupEntries = useMemo(() => {
+  const pendingMakeupEntries = useMemo(() => {
     if (!selectedStudent) return [];
 
     const getExactSessionDate = (
@@ -453,62 +454,6 @@ export default function AttendanceBookView({
         });
       });
 
-    Object.entries(attendanceRecords).forEach(([key, status]) => {
-      if (status !== "보강" || !key.endsWith(`_${selectedStudent.id}`)) return;
-      const hasLinkedMakeup = timetable.some(
-        (s) => s.isMakeupSlot && s.makeupOriginRecordKey === key
-      );
-      const hasManualDefer = manualMakeupItems.some((m) => m.originRecordKey === key);
-      if (hasLinkedMakeup || hasManualDefer) return;
-
-      const [weekKey, slotId] = key.split("_");
-      const slot = timetable.find((s) => s.id === slotId);
-      if (!slot || slot.isMakeupSlot) return;
-
-      const exactDate = getExactSessionDate(weekKey, slot.day, weekKey);
-      const sessionDateLabel = `${exactDate} (${slot.day}요일 ${slot.period}교시)`;
-
-      list.push({
-        id: key,
-        source: "makeupRecord",
-        baseDate: exactDate,
-        sessionDateLabel,
-        teacherId: slot.teacherId,
-        categoryId: slot.categoryId,
-        detailTitle: slot.detailTitle || "",
-        recordKey: key,
-        slotForModal: slot,
-      });
-    });
-
-    return list;
-  }, [selectedStudent, manualMakeupItems, attendanceRecords, timetable]);
-
-        const exactDate = originWeekKey
-          ? getExactSessionDate(originWeekKey, baseSlot.day, m.baseDate)
-          : m.baseDate;
-
-        const sessionDateLabel = matchedSlot
-          ? `${exactDate} (${matchedSlot.day}요일 ${matchedSlot.period}교시)`
-          : `${m.baseDate} 기준`;
-
-        list.push({
-          id: m.id,
-          source: "manual",
-          baseDate: exactDate,
-          sessionDateLabel,
-          teacherId: m.teacherId,
-          categoryId: m.categoryId || baseSlot.categoryId,
-          detailTitle: m.memo || baseSlot.detailTitle || "",
-          manualItem: m,
-          slotForModal: {
-            ...baseSlot,
-            categoryId: m.categoryId || baseSlot.categoryId,
-            detailTitle: m.memo || baseSlot.detailTitle,
-          },
-        });
-
-    // 2) 출결에서 '보강'으로 체크되었지만 아직 시간표 슬롯이 연결되지 않은 건
     Object.entries(attendanceRecords).forEach(([key, status]) => {
       if (status !== "보강" || !key.endsWith(`_${selectedStudent.id}`)) return;
       const hasLinkedMakeup = timetable.some(
