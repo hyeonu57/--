@@ -39,6 +39,38 @@ interface MakeupScheduleModalProps {
   onClose: () => void;
 }
 
+interface CapacityInfo {
+  capacity: number;
+  label: string;
+}
+
+function resolveCapacityInfo(textSource: string): CapacityInfo {
+  const normalized = textSource.toLowerCase();
+  const caps: Array<{ capacity: number; label: string }> = [];
+
+  if (normalized.includes("수영장") || normalized.includes("수중")) {
+    caps.push({ capacity: 2, label: "수영장/수중 2명" });
+  }
+  if (normalized.includes("체육실") || normalized.includes("특수체육")) {
+    caps.push({ capacity: 3, label: "체육실/특수체육 3명" });
+  }
+  if (
+    normalized.includes("pt실") ||
+    /\bpt\b/.test(normalized) ||
+    textSource.includes("PT")
+  ) {
+    caps.push({ capacity: 1, label: "PT실/PT 1명" });
+  }
+
+  if (caps.length === 0) {
+    return { capacity: 2, label: "기본 정원 2명" };
+  }
+
+  const minCap = Math.min(...caps.map((c) => c.capacity));
+  const matchedLabels = caps.map((c) => c.label).join(" · ");
+  return { capacity: minCap, label: matchedLabels };
+}
+
 export default function MakeupScheduleModal({
   data,
   dateInput,
@@ -80,7 +112,33 @@ export default function MakeupScheduleModal({
     );
   }, [data, timetable, referenceWeekKey]);
 
+  const allWeekSlots = useMemo(() => {
+    if (!data) return [];
+    const ignoreId = data.editingMakeupSlot?.id;
+    return timetable.filter(
+      (s) => s.id !== ignoreId && isSlotActiveInWeek(s, referenceWeekKey)
+    );
+  }, [data, timetable, referenceWeekKey]);
+
   if (!data) return null;
+
+  const categoryName = getCategoryName(data.slot.categoryId);
+  const targetCapacityInfo = resolveCapacityInfo(
+    `${categoryName} ${data.slot.detailTitle || ""} ${detailInput}`
+  );
+
+  const getCellSpaceStatus = (day: DayOfWeek, period: number) => {
+    const slotsInCell = allWeekSlots.filter((s) => s.day === day && s.period === period);
+    const occupiedCount = slotsInCell.reduce((sum, s) => sum + s.studentIds.length, 0);
+    const afterAddCount = occupiedCount + Math.max(1, data.slot.studentIds.length);
+    const isSpaceFull = afterAddCount > targetCapacityInfo.capacity;
+    return {
+      occupiedCount,
+      afterAddCount,
+      capacity: targetCapacityInfo.capacity,
+      isSpaceFull,
+    };
+  };
 
   const selectedDateObj = parseDateStringToLocal(dateInput);
   const selectedDayKor: DayOfWeek | null = (() => {
@@ -95,6 +153,10 @@ export default function MakeupScheduleModal({
     };
     return map[selectedDateObj.getDay()] || null;
   })();
+
+  const selectedSpaceStatus = selectedDayKor
+    ? getCellSpaceStatus(selectedDayKor, periodInput)
+    : null;
 
   const handleSelectEmptyCell = (day: DayOfWeek, period: number) => {
     const exactDate = getExactDateFromMondayKey(referenceWeekKey, day);
@@ -126,7 +188,7 @@ export default function MakeupScheduleModal({
               {data.mode === "edit" ? "보강 일정 수정 / 취소" : "보강 일정 배정"}
             </span>
             <h3 className="text-lg font-bold text-slate-800">
-              {data.student.name} · {getCategoryName(data.slot.categoryId)} 보강
+              {data.student.name} · {categoryName} 보강
             </h3>
           </div>
           <button
@@ -144,6 +206,11 @@ export default function MakeupScheduleModal({
             {data.slot.day}요일 {data.slot.period}교시)
           </div>
           <div>
+            • 공간·수업 정원 기준:{" "}
+            <span className="font-bold">{targetCapacityInfo.label}</span> (담당 교사 시간이
+            비어도 해당 시간 공간 정원이 가득 차면 진행이 어렵습니다.)
+          </div>
+          <div>
             • 아래 <span className="font-bold">주간 시간표 빈 칸을 클릭</span>해 바로 배정하거나,
             당장 일정이 어렵다면 <span className="font-bold">「나중에 추가」</span>로 잔여
             미보강에 보관할 수 있습니다.
@@ -155,7 +222,7 @@ export default function MakeupScheduleModal({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-extrabold text-slate-800">
-                  🗓️ 주간 시간표 빈 시간 선택 ({referenceWeekKey} 주)
+                  🗓️ 주간 시간표 빈 시간 및 공간 여유 확인 ({referenceWeekKey} 주)
                 </span>
                 <button
                   type="button"
@@ -216,6 +283,7 @@ export default function MakeupScheduleModal({
                           );
                           const isSelectedCell =
                             selectedDayKor === day && periodInput === period;
+                          const spaceInfo = getCellSpaceStatus(day, period);
 
                           if (occupied) {
                             const names = occupied.studentIds
@@ -242,13 +310,32 @@ export default function MakeupScheduleModal({
                               <button
                                 type="button"
                                 onClick={() => handleSelectEmptyCell(day, period)}
-                                className={`w-full py-1 px-1 rounded border text-[10px] font-extrabold transition ${
+                                className={`w-full py-1 px-1 rounded border text-[10px] font-extrabold transition flex flex-col items-center leading-tight ${
                                   isSelectedCell
                                     ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                                    : spaceInfo.isSpaceFull
+                                    ? "border-rose-300 text-rose-700 bg-rose-50/80 hover:bg-rose-100"
                                     : "border-dashed border-blue-300 text-blue-700 bg-blue-50/50 hover:bg-blue-100"
                                 }`}
                               >
-                                {isSelectedCell ? "✓ 선택됨" : "+ 빈 시간"}
+                                <span>
+                                  {isSelectedCell
+                                    ? "✓ 선택됨"
+                                    : spaceInfo.isSpaceFull
+                                    ? "공간 만석"
+                                    : "+ 빈 시간"}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-semibold ${
+                                    isSelectedCell
+                                      ? "text-blue-100"
+                                      : spaceInfo.isSpaceFull
+                                      ? "text-rose-600"
+                                      : "text-slate-500"
+                                  }`}
+                                >
+                                  {spaceInfo.occupiedCount}/{spaceInfo.capacity}명
+                                </span>
                               </button>
                             </td>
                           );
@@ -292,6 +379,20 @@ export default function MakeupScheduleModal({
               </select>
             </div>
           </div>
+
+          {selectedSpaceStatus && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-semibold ${
+                selectedSpaceStatus.isSpaceFull
+                  ? "bg-rose-50 border-rose-300 text-rose-800"
+                  : "bg-emerald-50/70 border-emerald-200 text-emerald-800"
+              }`}
+            >
+              {selectedSpaceStatus.isSpaceFull
+                ? `🚫 선택한 시간(${selectedDayKor}요일 ${periodInput}교시)은 ${targetCapacityInfo.label} 기준 공간이 가득 찼습니다(현재 ${selectedSpaceStatus.occupiedCount}명 / 정원 ${selectedSpaceStatus.capacity}명). 담당 교사 시간이 비어 있어도 공간 확보 또는 다른 시간 선택을 권장합니다.`
+                : `✅ 선택한 시간(${selectedDayKor}요일 ${periodInput}교시) 공간 여유 있음 (${targetCapacityInfo.label} · 현재 ${selectedSpaceStatus.occupiedCount}명 / 정원 ${selectedSpaceStatus.capacity}명)`}
+            </div>
+          )}
 
           {conflictSlot && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900 font-semibold">
