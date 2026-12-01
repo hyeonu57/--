@@ -64,6 +64,37 @@ import {
 
 const STATIC_FALLBACK_MONDAY = new Date(2026, 10, 23);
 
+function resolveSpaceAndClassCapacity(textSource: string): {
+  capacity: number;
+  label: string;
+} {
+  const normalized = textSource.toLowerCase();
+  const matched: Array<{ capacity: number; label: string }> = [];
+
+  if (normalized.includes("수영장") || normalized.includes("수중")) {
+    matched.push({ capacity: 2, label: "수영장/수중 2명" });
+  }
+  if (normalized.includes("체육실") || normalized.includes("특수체육")) {
+    matched.push({ capacity: 3, label: "체육실/특수체육 3명" });
+  }
+  if (
+    normalized.includes("pt실") ||
+    /\bpt\b/.test(normalized) ||
+    textSource.includes("PT")
+  ) {
+    matched.push({ capacity: 1, label: "PT실/PT 1명" });
+  }
+
+  if (matched.length === 0) {
+    return { capacity: 2, label: "기본 정원 2명" };
+  }
+
+  return {
+    capacity: Math.min(...matched.map((m) => m.capacity)),
+    label: matched.map((m) => m.label).join(" · "),
+  };
+}
+
 export default function Home() {
   const [isStorageLoaded, setIsStorageLoaded] = useState<boolean>(false);
 
@@ -778,6 +809,56 @@ export default function Home() {
     }
   };
 
+  const getCellCategoryUsage = (
+    day: DayOfWeek,
+    period: number,
+    cat: ClassCategory,
+    ignoreSlotId?: string
+  ) => {
+    const capInfo = resolveSpaceAndClassCapacity(
+      `${cat.name} ${modalDetailTitle || editingCell?.existingSlot?.detailTitle || ""}`
+    );
+
+    const sameCellSlots = timetable.filter(
+      (s) =>
+        s.id !== ignoreSlotId &&
+        s.day === day &&
+        s.period === period &&
+        isSlotActiveInWeek(s, weekKey)
+    );
+
+    const isPoolSpace =
+      cat.name.includes("수영장") || cat.name.includes("수중");
+    const isGymSpace =
+      cat.name.includes("체육실") || cat.name.includes("특수체육");
+    const isPtSpace =
+      cat.name.includes("PT실") ||
+      cat.name.toLowerCase().includes("pt");
+
+    const matchingSlots = sameCellSlots.filter((s) => {
+      const slotCatName = getCategoryName(s.categoryId);
+      const combined = `${slotCatName} ${s.detailTitle || ""}`.toLowerCase();
+      if (isPoolSpace) {
+        return combined.includes("수영장") || combined.includes("수중");
+      }
+      if (isGymSpace) {
+        return combined.includes("체육실") || combined.includes("특수체육");
+      }
+      if (isPtSpace) {
+        return combined.includes("pt실") || combined.includes("pt");
+      }
+      return s.categoryId === cat.id;
+    });
+
+    const usedCount = matchingSlots.reduce((sum, s) => sum + s.studentIds.length, 0);
+    return {
+      usedCount,
+      capacity: capInfo.capacity,
+      label: capInfo.label,
+      isFull: usedCount >= capInfo.capacity,
+    };
+  };
+
   const handleSaveTimetableSlot = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCell || !modalCategoryId || modalStudentIds.length === 0 || !activeTeacher)
@@ -919,6 +1000,17 @@ export default function Home() {
       ? timetable.find((s) => s.id === selectedSlotId) || null
       : null;
 
+  const activeEditingCategoryObj = categories.find((c) => c.id === modalCategoryId);
+  const activeEditingUsage =
+    editingCell && activeEditingCategoryObj
+      ? getCellCategoryUsage(
+          editingCell.day,
+          editingCell.period,
+          activeEditingCategoryObj,
+          editingCell.existingSlot?.id
+        )
+      : null;
+
   return (
     <div className="min-h-screen bg-slate-50 print:bg-white flex flex-col">
       <Header
@@ -978,25 +1070,24 @@ export default function Home() {
         ))}
 
       {activePage === "attendanceBook" && (
-  <AttendanceBookView
-    currentUser={currentUser}
-    students={students}
-    timetable={timetable}
-    attendanceRecords={attendanceRecords}
-    categories={categories}
-    users={users}
-    manualMakeupItems={manualMakeupItems}
-    onSetAttendance={(recordKey, status) =>
-      setAttendanceRecords((prev) => ({ ...prev, [recordKey]: status }))
-    }
-    onAddManualMakeup={handleAddManualMakeup}
-    onDeleteManualMakeup={handleDeleteManualMakeup}
-    onDismissAbsentMakeup={handleDismissAbsentMakeup}
-    onOpenCreateMakeup={openCreateMakeupPopup}
-    onOpenEditMakeup={openEditMakeupPopup}
-  />
-)}
-
+        <AttendanceBookView
+          currentUser={currentUser}
+          students={students}
+          timetable={timetable}
+          attendanceRecords={attendanceRecords}
+          categories={categories}
+          users={users}
+          manualMakeupItems={manualMakeupItems}
+          onSetAttendance={(recordKey, status) =>
+            setAttendanceRecords((prev) => ({ ...prev, [recordKey]: status }))
+          }
+          onAddManualMakeup={handleAddManualMakeup}
+          onDeleteManualMakeup={handleDeleteManualMakeup}
+          onDismissAbsentMakeup={handleDismissAbsentMakeup}
+          onOpenCreateMakeup={openCreateMakeupPopup}
+          onOpenEditMakeup={openEditMakeupPopup}
+        />
+      )}
 
       {currentUser.role === "teacher" && activePage === "teacherHistory" && (
         <TeacherStudentHistory
@@ -1411,12 +1502,14 @@ export default function Home() {
           onClick={() => setEditingCell(null)}
         >
           <div
-            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4"
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4 max-h-[92vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <span className="text-xs font-bold text-blue-600">{activeTeacher?.name}</span>
+                <span className="text-xs font-bold text-blue-600">
+                  {activeTeacher?.name} · {weekKey} 주
+                </span>
                 <h3 className="text-lg font-bold text-slate-800">
                   {editingCell.day}요일 {editingCell.period}교시 수업 설정
                 </h3>
@@ -1432,29 +1525,67 @@ export default function Home() {
             <form onSubmit={handleSaveTimetableSlot} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  수업 종류 선택 <span className="text-rose-500">*</span>
+                  수업 종류 선택 <span className="text-rose-500">*</span>{" "}
+                  <span className="text-[11px] font-normal text-slate-500">
+                    ({editingCell.day}요일 {editingCell.period}교시 공간/수업 사용 현황)
+                  </span>
                 </label>
                 <div className="flex flex-wrap gap-2">
                   {categories.map((cat) => {
                     const isSelected = modalCategoryId === cat.id;
                     const theme = resolveCategoryTheme(categories, cat.id);
+                    const usage = getCellCategoryUsage(
+                      editingCell.day,
+                      editingCell.period,
+                      cat,
+                      editingCell.existingSlot?.id
+                    );
                     return (
                       <button
                         type="button"
                         key={cat.id}
                         onClick={() => setModalCategoryId(cat.id)}
-                        className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+                        className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition flex flex-col items-start gap-0.5 ${
                           isSelected
                             ? theme.modalActive
-                            : `${theme.pill} opacity-85 hover:opacity-100`
+                            : `${theme.pill} opacity-90 hover:opacity-100`
                         }`}
                       >
-                        {isSelected ? "✓ " : ""}
-                        {cat.name}
+                        <span>
+                          {isSelected ? "✓ " : ""}
+                          {cat.name}
+                        </span>
+                        <span
+                          className={`text-[10px] font-extrabold ${
+                            isSelected
+                              ? "text-white/90"
+                              : usage.isFull
+                              ? "text-rose-700"
+                              : "text-slate-700"
+                          }`}
+                        >
+                          {usage.usedCount}/{usage.capacity}명
+                          {usage.isFull ? " · 만석" : " · 여유"}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
+
+                {activeEditingUsage && (
+                  <div
+                    className={`mt-2.5 p-2.5 rounded-xl border text-[11px] font-semibold ${
+                      activeEditingUsage.isFull
+                        ? "bg-rose-50 border-rose-200 text-rose-800"
+                        : "bg-slate-50 border-slate-200 text-slate-700"
+                    }`}
+                  >
+                    {activeEditingUsage.label} 기준 {editingCell.day}요일 {editingCell.period}교시
+                    현재 <strong>{activeEditingUsage.usedCount}명</strong> 사용 중 (정원{" "}
+                    <strong>{activeEditingUsage.capacity}명</strong>)
+                    {activeEditingUsage.isFull ? " — 해당 교시 공간 정원이 가득 찼습니다." : ""}
+                  </div>
+                )}
               </div>
 
               <div>
