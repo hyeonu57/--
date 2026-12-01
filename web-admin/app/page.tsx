@@ -124,13 +124,11 @@ export default function Home() {
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [historyStudentId, setHistoryStudentId] = useState<string>("");
 
-  // 보강 배정/수정/취소 모달
   const [makeupModalData, setMakeupModalData] = useState<MakeupModalPayload | null>(null);
   const [makeupDateInput, setMakeupDateInput] = useState<string>("");
   const [makeupPeriodInput, setMakeupPeriodInput] = useState<number>(1);
   const [makeupDetailInput, setMakeupDetailInput] = useState<string>("");
 
-  // 시간표 편성 모달
   const [editingCell, setEditingCell] = useState<{
     day: DayOfWeek;
     period: number;
@@ -140,7 +138,6 @@ export default function Home() {
   const [modalDetailTitle, setModalDetailTitle] = useState<string>("");
   const [modalStudentIds, setModalStudentIds] = useState<string[]>([]);
 
-  // 공통 확인 모달 & 토스트 메시지
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   const [saveMessage, setSaveMessage] = useState<string>("");
 
@@ -511,6 +508,12 @@ export default function Home() {
         ? Math.round((completedIepCount / totalStudentSessions) * 100)
         : 0;
 
+    const checkedAttendanceCount = weekPresent + weekAbsent + weekMakeup;
+    const attendanceRate =
+      checkedAttendanceCount > 0
+        ? Math.round(((weekPresent + weekMakeup) / checkedAttendanceCount) * 100)
+        : 0;
+
     const uncheckedTasksForTeacher = weeklyTasks.filter((task) => {
       const targets = getTargetTeachersForTask(task, teachersOnly);
       const isTarget = targets.some((t) => t.id === targetTeacherId);
@@ -526,11 +529,12 @@ export default function Home() {
       weekPresent,
       weekAbsent,
       weekMakeup,
+      checkedAttendanceCount,
+      attendanceRate,
       uncheckedTasksForTeacher,
     };
   })();
 
-  // --- 보강 배정/수정/취소 핸들러 ---
   const openCreateMakeupPopup = (
     student: Student,
     slot: TimetableSlot,
@@ -750,7 +754,6 @@ export default function Home() {
     });
   };
 
-  // --- 로그인 처리 ---
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
     const matchedUser = users.find(
@@ -791,7 +794,6 @@ export default function Home() {
     sessionStorage.removeItem(STORAGE_KEYS.SESSION_PAGE);
   };
 
-  // --- 시간표 모달 핸들러 ---
   const handleOpenAdminModal = (
     day: DayOfWeek,
     period: number,
@@ -900,9 +902,6 @@ export default function Home() {
     );
   }
 
-  // ============================================================================
-  // [화면 0] 로그인 화면
-  // ============================================================================
   if (!currentUser) {
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
@@ -1029,7 +1028,6 @@ export default function Home() {
         onImportBackupFile={handleImportBackupFile}
       />
 
-      {/* 라우팅별 뷰 렌더링 */}
       {activePage === "weeklyTasks" &&
         (currentUser.role === "admin" ? (
           <AdminWeeklyTasks
@@ -1245,7 +1243,6 @@ export default function Home() {
         />
       )}
 
-      {/* [1페이지] 주간 수업 시간표 메인 화면 */}
       {(activePage === "timetable" ||
         (activePage === "detail" && !selectedSlotForDetail)) && (
         <main className="flex-1 max-w-6xl w-full mx-auto p-6 space-y-5">
@@ -1271,6 +1268,51 @@ export default function Home() {
                 )
               }
             />
+          )}
+
+          {currentUser.role === "teacher" && (
+            <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div className="text-[11px] font-bold text-slate-500">
+                  이번 주 배정 수업
+                </div>
+                <div className="text-xl font-extrabold text-slate-800 mt-1">
+                  {selectedTeacherSummary.totalSlots}개 시간표
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  총 {selectedTeacherSummary.totalStudentSessions}회기 배정
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div className="text-[11px] font-bold text-slate-500">
+                  주간 출석률
+                </div>
+                <div className="text-xl font-extrabold text-emerald-700 mt-1">
+                  {selectedTeacherSummary.attendanceRate}%
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  출석 {selectedTeacherSummary.weekPresent} · 보강{" "}
+                  {selectedTeacherSummary.weekMakeup} · 결석{" "}
+                  {selectedTeacherSummary.weekAbsent} (체크{" "}
+                  {selectedTeacherSummary.checkedAttendanceCount}/
+                  {selectedTeacherSummary.totalStudentSessions})
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div className="text-[11px] font-bold text-slate-500">
+                  IEP 작성 현황
+                </div>
+                <div className="text-xl font-extrabold text-blue-700 mt-1">
+                  {selectedTeacherSummary.completionRate}%
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  {selectedTeacherSummary.completedIepCount} /{" "}
+                  {selectedTeacherSummary.totalStudentSessions} 회기 작성 완료
+                </div>
+              </div>
+            </section>
           )}
 
           <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
@@ -1495,7 +1537,6 @@ export default function Home() {
         </main>
       )}
 
-      {/* 관리자 시간표 배정/편집 모달 */}
       {currentUser.role === "admin" && editingCell && (
         <div
           className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50"
@@ -1583,7 +1624,9 @@ export default function Home() {
                     {activeEditingUsage.label} 기준 {editingCell.day}요일 {editingCell.period}교시
                     현재 <strong>{activeEditingUsage.usedCount}명</strong> 사용 중 (정원{" "}
                     <strong>{activeEditingUsage.capacity}명</strong>)
-                    {activeEditingUsage.isFull ? " — 해당 교시 공간 정원이 가득 찼습니다." : ""}
+                    {activeEditingUsage.isFull
+                      ? " — 해당 교시 공간 정원이 가득 찼습니다."
+                      : ""}
                   </div>
                 )}
               </div>
@@ -1705,7 +1748,6 @@ export default function Home() {
         </div>
       )}
 
-      {/* 보강 신규 배정 / 수정 / 취소 모달 */}
       <MakeupScheduleModal
         data={makeupModalData}
         dateInput={makeupDateInput}
@@ -1724,7 +1766,6 @@ export default function Home() {
         onClose={() => setMakeupModalData(null)}
       />
 
-      {/* 통일된 확인창 모달 */}
       <ConfirmModal dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
     </div>
   );
