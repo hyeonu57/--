@@ -1357,14 +1357,9 @@ export default function Home() {
           <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-4 mb-5 pb-4 border-b border-slate-100">
               <div className="space-y-2">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-800">
-                    🗓️ {activeTeacher?.name} 주간 수업 시간표
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    월~금 13:00~20:00 (1~7교시) · 토 09:00~15:00 (1~6교시) · 오늘 날짜 열이 강조 표시됩니다.
-                  </p>
-                </div>
+                <h2 className="text-lg font-bold text-slate-800">
+                  🗓️ {activeTeacher?.name} 주간 수업 시간표
+                </h2>
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-bold text-slate-400 mr-0.5">
@@ -1431,7 +1426,7 @@ export default function Home() {
                     {DAYS.map((day, idx) => {
                       const colDate = addDaysToDate(currentMonday, idx);
                       const colDateKey = formatDateKey(colDate);
-                      const isTodayCol = colDateKey === todayDateKey;
+                      const isTodayCol = todayDateKey !== "" && colDateKey === todayDateKey;
 
                       return (
                         <th
@@ -1459,8 +1454,7 @@ export default function Home() {
                                 : "font-medium text-slate-500"
                             }`}
                           >
-                            ({formatShortDate(currentMonday, idx)}) ·{" "}
-                            {day === "토" ? "09~15시" : "13~20시"}
+                            ({formatShortDate(currentMonday, idx)})
                           </div>
                         </th>
                       );
@@ -1486,7 +1480,7 @@ export default function Home() {
 
                       {DAYS.map((day, idx) => {
                         const colDateKey = formatDateKey(addDaysToDate(currentMonday, idx));
-                        const isTodayCol = colDateKey === todayDateKey;
+                        const isTodayCol = todayDateKey !== "" && colDateKey === todayDateKey;
                         const activePeriodsForDay = getPeriodsForDay(day);
                         const isActivePeriod = activePeriodsForDay.includes(period);
 
