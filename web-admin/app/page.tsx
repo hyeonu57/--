@@ -25,7 +25,6 @@ import {
   INITIAL_STUDENTS,
   INITIAL_TIMETABLE,
   INITIAL_USERS,
-  PERIODS,
   STORAGE_KEYS,
 } from "./constants/iep";
 import {
@@ -63,6 +62,44 @@ import {
 } from "./utils/iepHelpers";
 
 const STATIC_FALLBACK_MONDAY = new Date(2026, 10, 23);
+
+const WEEKDAY_TIME_LABELS: Record<number, string> = {
+  1: "13:00~14:00",
+  2: "14:00~15:00",
+  3: "15:00~16:00",
+  4: "16:00~17:00",
+  5: "17:00~18:00",
+  6: "18:00~19:00",
+  7: "19:00~20:00",
+};
+
+const SATURDAY_TIME_LABELS: Record<number, string> = {
+  1: "09:00~10:00",
+  2: "10:00~11:00",
+  3: "11:00~12:00",
+  4: "12:00~13:00",
+  5: "13:00~14:00",
+  6: "14:00~15:00",
+};
+
+const TIMETABLE_ROWS = [1, 2, 3, 4, 5, 6, 7];
+
+function getPeriodsForDay(day: DayOfWeek): number[] {
+  return day === "토" ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 7];
+}
+
+function getTimeLabelForDayAndPeriod(day: DayOfWeek, period: number): string {
+  if (day === "토") {
+    return SATURDAY_TIME_LABELS[period] || "";
+  }
+  return WEEKDAY_TIME_LABELS[period] || "";
+}
+
+function addDaysToDate(base: Date, days: number): Date {
+  const next = new Date(base);
+  next.setDate(base.getDate() + days);
+  return next;
+}
 
 function resolveSpaceAndClassCapacity(textSource: string): {
   capacity: number;
@@ -118,6 +155,7 @@ export default function Home() {
 
   const [activePage, setActivePage] = useState<ActivePage>("timetable");
   const [currentMonday, setCurrentMonday] = useState<Date>(STATIC_FALLBACK_MONDAY);
+  const [todayDateKey, setTodayDateKey] = useState<string>("");
 
   const [adminTargetTeacherId, setAdminTargetTeacherId] = useState<string>("t-1");
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
@@ -145,6 +183,7 @@ export default function Home() {
     try {
       const now = new Date();
       const todayMon = getMonday(now);
+      setTodayDateKey(formatDateKey(now));
       setCurrentMonday(todayMon);
 
       const savedUsers = localStorage.getItem(STORAGE_KEYS.USERS);
@@ -1323,7 +1362,7 @@ export default function Home() {
                     🗓️ {activeTeacher?.name} 주간 수업 시간표
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    수업 칸을 클릭하면 출결 체크 및 책 인덱스형 IEP 작성 페이지로 이동합니다.
+                    월~금 13:00~20:00 (1~7교시) · 토 09:00~15:00 (1~6교시) · 오늘 날짜 열이 강조 표시됩니다.
                   </p>
                 </div>
 
@@ -1370,7 +1409,11 @@ export default function Home() {
                   다음 주 ▶
                 </button>
                 <button
-                  onClick={() => setCurrentMonday(getMonday(new Date()))}
+                  onClick={() => {
+                    const now = new Date();
+                    setTodayDateKey(formatDateKey(now));
+                    setCurrentMonday(getMonday(now));
+                  }}
                   className="px-2.5 py-1.5 bg-blue-600 text-white text-xs font-bold rounded-lg ml-1"
                 >
                   이번 주
@@ -1379,34 +1422,92 @@ export default function Home() {
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse table-fixed min-w-[760px]">
+              <table className="w-full border-collapse table-fixed min-w-[820px]">
                 <thead>
                   <tr>
-                    <th className="w-16 p-2.5 bg-slate-100 border border-slate-200 text-xs font-bold text-slate-600">
-                      교시
+                    <th className="w-28 p-2.5 bg-slate-100 border border-slate-200 text-xs font-bold text-slate-600">
+                      교시 / 시간
                     </th>
-                    {DAYS.map((day, idx) => (
-                      <th
-                        key={day}
-                        className={`p-2.5 bg-slate-100 border border-slate-200 text-xs font-bold ${
-                          day === "토" ? "text-blue-600" : "text-slate-700"
-                        }`}
-                      >
-                        <div>{day}요일</div>
-                        <div className="text-[11px] font-medium text-slate-500 mt-0.5">
-                          ({formatShortDate(currentMonday, idx)})
-                        </div>
-                      </th>
-                    ))}
+                    {DAYS.map((day, idx) => {
+                      const colDate = addDaysToDate(currentMonday, idx);
+                      const colDateKey = formatDateKey(colDate);
+                      const isTodayCol = colDateKey === todayDateKey;
+
+                      return (
+                        <th
+                          key={day}
+                          className={`p-2.5 border text-xs font-bold transition ${
+                            isTodayCol
+                              ? "bg-blue-50 border-blue-400 text-blue-800 ring-2 ring-inset ring-blue-300"
+                              : day === "토"
+                              ? "bg-slate-100 border-slate-200 text-blue-600"
+                              : "bg-slate-100 border-slate-200 text-slate-700"
+                          }`}
+                        >
+                          <div className="flex items-center justify-center gap-1.5">
+                            <span>{day}요일</span>
+                            {isTodayCol && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-extrabold">
+                                오늘
+                              </span>
+                            )}
+                          </div>
+                          <div
+                            className={`text-[11px] mt-0.5 ${
+                              isTodayCol
+                                ? "font-extrabold text-blue-700"
+                                : "font-medium text-slate-500"
+                            }`}
+                          >
+                            ({formatShortDate(currentMonday, idx)}) ·{" "}
+                            {day === "토" ? "09~15시" : "13~20시"}
+                          </div>
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
-                  {PERIODS.map((period) => (
+                  {TIMETABLE_ROWS.map((period) => (
                     <tr key={period}>
-                      <td className="p-2 bg-slate-50 border border-slate-200 text-center text-xs font-bold text-slate-600">
-                        {period}교시
+                      <td className="p-2 bg-slate-50 border border-slate-200 text-center align-middle">
+                        <div className="text-xs font-extrabold text-slate-700">
+                          {period}교시
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5 leading-tight">
+                          평일 {WEEKDAY_TIME_LABELS[period]}
+                        </div>
+                        {SATURDAY_TIME_LABELS[period] && (
+                          <div className="text-[10px] text-blue-600 font-semibold leading-tight">
+                            토 {SATURDAY_TIME_LABELS[period]}
+                          </div>
+                        )}
                       </td>
-                      {DAYS.map((day) => {
+
+                      {DAYS.map((day, idx) => {
+                        const colDateKey = formatDateKey(addDaysToDate(currentMonday, idx));
+                        const isTodayCol = colDateKey === todayDateKey;
+                        const activePeriodsForDay = getPeriodsForDay(day);
+                        const isActivePeriod = activePeriodsForDay.includes(period);
+
+                        if (!isActivePeriod) {
+                          return (
+                            <td
+                              key={`${day}-${period}`}
+                              className={`p-1.5 border border-slate-200 h-26 align-middle text-center ${
+                                isTodayCol ? "bg-blue-50/40" : "bg-slate-100/70"
+                              }`}
+                            >
+                              <div className="text-[11px] font-semibold text-slate-400">
+                                운영 종료
+                              </div>
+                              <div className="text-[10px] text-slate-400 mt-0.5">
+                                (토 09:00~15:00)
+                              </div>
+                            </td>
+                          );
+                        }
+
                         const slot = visibleTimetable.find(
                           (s) => s.day === day && s.period === period
                         );
@@ -1429,11 +1530,17 @@ export default function Home() {
                         return (
                           <td
                             key={`${day}-${period}`}
-                            className="p-1.5 border border-slate-200 h-26 align-top"
+                            className={`p-1.5 border h-26 align-top transition ${
+                              isTodayCol
+                                ? "bg-blue-50/50 border-blue-200"
+                                : "border-slate-200"
+                            }`}
                           >
                             {slot && theme ? (
                               <div
-                                className={`w-full h-full rounded-xl border p-2 flex flex-col justify-between transition group relative ${theme.card}`}
+                                className={`w-full h-full rounded-xl border p-2 flex flex-col justify-between transition group relative ${
+                                  theme.card
+                                } ${isTodayCol ? "ring-1 ring-blue-400" : ""}`}
                               >
                                 <div className="flex items-center justify-between gap-1">
                                   <div className="flex items-center gap-1 min-w-0">
@@ -1509,16 +1616,26 @@ export default function Home() {
                                       .filter(Boolean)
                                       .join(", ")}
                                   </div>
+                                  <div className="text-[10px] text-slate-500 mt-0.5">
+                                    {getTimeLabelForDayAndPeriod(day, period)}
+                                  </div>
                                 </button>
                               </div>
                             ) : currentUser.role === "admin" ? (
                               <button
                                 type="button"
                                 onClick={() => handleOpenAdminModal(day, period)}
-                                className="w-full h-full rounded-xl border border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400 hover:text-blue-600 hover:border-blue-400 hover:bg-blue-50/40 transition"
+                                className={`w-full h-full rounded-xl border border-dashed flex flex-col items-center justify-center transition ${
+                                  isTodayCol
+                                    ? "border-blue-300 text-blue-600 hover:border-blue-500 hover:bg-blue-100/50"
+                                    : "border-slate-300 text-slate-400 hover:text-blue-600 hover:border-blue-400 hover:bg-blue-50/40"
+                                }`}
                               >
                                 <span className="text-base font-bold">+</span>
                                 <span className="text-[10px]">수업 배정</span>
+                                <span className="text-[9px] text-slate-400 mt-0.5">
+                                  {getTimeLabelForDayAndPeriod(day, period)}
+                                </span>
                               </button>
                             ) : (
                               <div className="w-full h-full rounded-xl bg-slate-50/50 flex items-center justify-center text-[11px] text-slate-300">
@@ -1549,7 +1666,8 @@ export default function Home() {
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <span className="text-xs font-bold text-blue-600">
-                  {activeTeacher?.name} · {weekKey} 주
+                  {activeTeacher?.name} · {weekKey} 주 ·{" "}
+                  {getTimeLabelForDayAndPeriod(editingCell.day, editingCell.period)}
                 </span>
                 <h3 className="text-lg font-bold text-slate-800">
                   {editingCell.day}요일 {editingCell.period}교시 수업 설정
